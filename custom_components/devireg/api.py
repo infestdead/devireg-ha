@@ -100,6 +100,46 @@ def _log_config_failure(grid: Grid) -> None:
     )
 
 
+class KeyNotAccepted(DeviRegError):
+    """None of the thermostats accepted an imported key."""
+
+
+async def check_thermostats(
+    private_key: str,
+    rooms: list[Room],
+    servers: list[tuple[str, int]] | None = None,
+    timeout: float = 15,
+) -> int:
+    """Try each thermostat with an imported key; return how many answered.
+
+    Raises CannotConnect if the grid can't be reached and KeyNotAccepted if
+    no thermostat answers.
+    """
+    grid = Grid(bytes.fromhex(private_key), servers)
+    try:
+        await grid.connect()
+    except (OSError, TimeoutError, SDGError) as err:
+        await grid.close()
+        raise CannotConnect(str(err)) from err
+    answered = 0
+    try:
+        for room in rooms:
+            try:
+                tunnel = await grid.connect_to_peer(
+                    bytes.fromhex(room.peer_id), PROTOCOL_DOMINION, timeout=timeout
+                )
+            except (OSError, TimeoutError, SDGError) as err:
+                _LOGGER.warning("Thermostat %s did not answer: %s", room.name, err)
+                continue
+            tunnel.close()
+            answered += 1
+    finally:
+        await grid.close()
+    if not answered:
+        raise KeyNotAccepted("None of the thermostats accepted this key")
+    return answered
+
+
 async def pair(
     otp: str,
     user_name: str,

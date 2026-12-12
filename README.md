@@ -33,6 +33,11 @@ Things to know:
 3. In the DEVIsmart app, open Settings > Share house > Generate OTP, enter the
    code, and keep the app open until pairing finishes.
 
+If the app keeps refusing to share the house ("couldn't send configuration"),
+and you already have ha-devi-mqtt or devismart-mqtt working, choose **Import
+devi_config.json** instead and paste that file. Home Assistant then uses the
+same key as that tool, so stop the other tool first.
+
 If DEVIreg Smart doesn't show up in the search, add this repository as a
 custom repository (⋮ > Custom repositories, category *Integration*), then
 continue with step 1.

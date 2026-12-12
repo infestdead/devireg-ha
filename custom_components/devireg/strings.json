@@ -2,20 +2,37 @@
   "config": {
     "step": {
       "user": {
+        "title": "Add DEVIreg Smart",
+        "description": "Pair with a one-time code from the DEVIsmart app, or import the key and thermostats from another tool that is already paired, such as ha-devi-mqtt.",
+        "menu_options": {
+          "pair": "Pair with a code from the app",
+          "import_config": "Import devi_config.json"
+        }
+      },
+      "pair": {
         "title": "Pair with DEVIreg Smart",
         "description": "In the DEVIsmart app, open Settings > Share house > Generate OTP and enter the code here. Keep the app open on that screen until pairing finishes. Home Assistant joins your house as another user, and every thermostat in the house is added.",
         "data": {
           "otp": "One-time code",
           "user_name": "Name shown in the app"
         }
+      },
+      "import_config": {
+        "title": "Import devi_config.json",
+        "description": "Paste the contents of devi_config.json from ha-devi-mqtt (or devismart-mqtt). It needs privateKey and rooms with devicePeerID. Home Assistant then uses the same key, so it is the same user as that tool: stop the other tool first, or the two will fight over the connections.",
+        "data": {
+          "config": "devi_config.json"
+        }
       }
     },
     "error": {
       "invalid_otp": "The code was rejected or has expired. Generate a new one in the app and try again.",
       "cannot_connect": "Could not reach the Danfoss cloud relay.",
-      "app_refused": "The app did not send the house. Make sure the DEVIsmart app is open on the Share house screen and try again with a new code.",
+      "app_refused": "The app did not send the house. This is decided in the app, and it sometimes refuses several times in a row. Keep the DEVIsmart app open on the Share house screen on one phone only, wait a few minutes and try again with a new code. If it keeps failing, you can import devi_config.json from another tool instead.",
       "no_thermostats": "The shared house has no DEVIreg Smart thermostats.",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "invalid_config": "That doesn't look like a valid devi_config.json. It needs privateKey and rooms with devicePeerID.",
+      "key_not_accepted": "None of the thermostats accepted this key. Check that the file is from a working setup and that the other tool is stopped."
     },
     "abort": {
       "already_configured": "This house is already configured."

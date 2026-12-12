@@ -222,6 +222,24 @@ async def test_incoming_call_is_ignored_and_reported(socket_enabled, monkeypatch
         await grid.stop()
 
 
+async def test_check_thermostats(socket_enabled) -> None:
+    """An imported key is checked against the thermostats before it is saved."""
+    from custom_components.devireg.api import KeyNotAccepted, check_thermostats
+
+    thermostat = FakeThermostat(b"")
+    grid = FakeGrid(thermostat)
+    servers = await grid.start()
+    key = generate_private_key().hex()
+    try:
+        good = Room(thermostat.peer_id, "Bath")
+        bad = Room("00" * 32, "Gone")
+        assert await check_thermostats(key, [good, bad], servers, timeout=5) == 1
+        with pytest.raises(KeyNotAccepted):
+            await check_thermostats(key, [bad], servers, timeout=5)
+    finally:
+        await grid.stop()
+
+
 async def test_pair_reports_app_closing_the_connection(socket_enabled, monkeypatch) -> None:
     """The app hanging up instead of sending the house is a clear pairing error."""
     import json

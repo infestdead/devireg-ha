@@ -20,11 +20,22 @@ from .fake_sdg import FakeGrid, FakeThermostat
 from .test_protocol import _packet
 
 
-async def test_config_flow_creates_house(hass: HomeAssistant) -> None:
+async def _start(hass: HomeAssistant, option: str):
+    """Open the config flow and pick an option from the first menu."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["pair", "import_config"]
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": option}
+    )
+
+
+async def test_config_flow_creates_house(hass: HomeAssistant) -> None:
+    result = await _start(hass, "pair")
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "pair"
 
     pairing = PairingResult(
         private_key=generate_private_key().hex(),
@@ -44,9 +55,7 @@ async def test_config_flow_creates_house(hass: HomeAssistant) -> None:
 
 
 async def test_config_flow_bad_otp(hass: HomeAssistant) -> None:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start(hass, "pair")
     with patch("custom_components.devireg.config_flow.pair", side_effect=InvalidOtp):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"otp": "1", "user_name": "HA"}
@@ -58,9 +67,7 @@ async def test_config_flow_bad_otp(hass: HomeAssistant) -> None:
 async def test_config_flow_app_refused(hass: HomeAssistant) -> None:
     from custom_components.devireg.api import AppClosedConnection
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start(hass, "pair")
     with patch(
         "custom_components.devireg.config_flow.pair",
         side_effect=AppClosedConnection("closed"),
@@ -76,9 +83,7 @@ async def test_config_flow_reuses_key_across_attempts(hass: HomeAssistant) -> No
     """Every attempt in one flow pairs with the same key, and the entry keeps it."""
     from custom_components.devireg.api import AppClosedConnection
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start(hass, "pair")
     keys: list[bytes] = []
 
     async def fake_pair(otp, user_name, servers=None, private_key=None):
@@ -105,6 +110,99 @@ async def test_config_flow_reuses_key_across_attempts(hass: HomeAssistant) -> No
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert keys[0] is not None and keys[0] == keys[1]
     assert result["data"]["private_key"] == keys[0].hex()
+
+
+# As ha-devi-mqtt writes it: Gson, upper-case key, our own peerId at the top
+DEVI_CONFIG = """{
+  "privateKey": "%s",
+  "peerId": "%s",
+  "userName": "ha-user",
+  "houseName": "My Flat",
+  "homePeerId": null,
+  "rooms": [
+    {"name": "Bathroom", "devicePeerID": "%s", "serialNumber": "123"},
+    {"name": "Kitchen", "devicePeerID": "%s", "serialNumber": null}
+  ]
+}"""
+
+
+def _devi_config(key: bytes) -> str:
+    return DEVI_CONFIG % (key.hex().upper(), "ee" * 32, "AB" * 32, "cd" * 32)
+
+
+def test_parse_devi_config() -> None:
+    from custom_components.devireg.config_flow import parse_devi_config
+
+    key = generate_private_key()
+    result = parse_devi_config(_devi_config(key))
+    assert result.private_key == key.hex()
+    assert result.house_name == "My Flat"
+    # Only rooms become thermostats, not the top-level peerId
+    assert [(r.peer_id, r.name) for r in result.rooms] == [
+        ("ab" * 32, "Bathroom"),
+        ("cd" * 32, "Kitchen"),
+    ]
+    # The same fields as the app sends them are accepted too
+    result = parse_devi_config(
+        '{"privateKey": "%s", "rooms": [{"roomName": "Hall", "peerId": "%s"}]}'
+        % (key.hex(), "12" * 32)
+    )
+    assert result.house_name == "DEVIreg"
+    assert result.rooms[0].name == "Hall"
+
+
+async def test_config_flow_imports_devi_config(hass: HomeAssistant) -> None:
+    key = generate_private_key()
+    result = await _start(hass, "import_config")
+    assert result["step_id"] == "import_config"
+    with (
+        patch(
+            "custom_components.devireg.config_flow.check_thermostats", return_value=2
+        ) as check,
+        patch("custom_components.devireg.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"config": _devi_config(key)}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "My Flat"
+    assert result["data"]["private_key"] == key.hex()
+    assert [room["peer_id"] for room in result["data"]["rooms"]] == ["ab" * 32, "cd" * 32]
+    assert check.call_args.args[0] == key.hex()
+
+
+async def test_config_flow_import_errors(hass: HomeAssistant) -> None:
+    from custom_components.devireg.api import KeyNotAccepted
+
+    key = generate_private_key()
+    result = await _start(hass, "import_config")
+    for text in ("not json", '{"privateKey": "%s", "rooms": []}' % key.hex(), '{"rooms": []}'):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"config": text}
+        )
+        assert result["errors"] == {"base": "invalid_config"}, text
+    with patch(
+        "custom_components.devireg.config_flow.check_thermostats",
+        side_effect=KeyNotAccepted("no"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"config": _devi_config(key)}
+        )
+    assert result["errors"] == {"base": "key_not_accepted"}
+
+
+async def test_config_flow_import_already_configured(hass: HomeAssistant) -> None:
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={"private_key": "00" * 32, "house_name": "x", "rooms": [{"peer_id": "ab" * 32, "name": "B"}]},
+    ).add_to_hass(hass)
+    result = await _start(hass, "import_config")
+    with patch("custom_components.devireg.config_flow.check_thermostats", return_value=1):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"config": _devi_config(generate_private_key())}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
 
 
 async def test_setup_creates_entities(hass: HomeAssistant, socket_enabled) -> None:
