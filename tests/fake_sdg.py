@@ -132,10 +132,12 @@ class FakePhone(FakeThermostat):
     answers with the house in chunked form.
     """
 
-    def __init__(self, house: dict | None = None, hang_ups: int = 0):
+    def __init__(self, house: dict | None = None, hang_ups: int = 0, silent: bool = False):
         super().__init__(b"")
         self.house = house
         self.hang_ups = hang_ups
+        # Keep the tunnel open and never answer, like the app in issue #2
+        self.silent = silent
 
     async def handle(self, reader, writer) -> None:
         tunnel = ServerTunnel(reader, writer, self.keypair)
@@ -145,6 +147,12 @@ class FakePhone(FakeThermostat):
         await tunnel.handshake()
         self.received.append(await tunnel.recv())
         self.got_data.set()
+        if self.silent:
+            try:
+                await reader.read()
+            finally:
+                writer.close()
+            return
         if self.house is not None and len(self.received) > self.hang_ups:
             body = json.dumps(self.house).encode()
             await tunnel.send(bytes(4) + len(body).to_bytes(4, "little") + body[:10])

@@ -23,3 +23,7 @@ class ConnectionClosed(SDGError):
 
 class PairingFailed(SDGError):
     """Pairing challenge-response verification failed."""
+
+
+class PeerSilent(SDGError):
+    """The peer got our request but never answered."""

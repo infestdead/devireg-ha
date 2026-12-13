@@ -10,19 +10,21 @@ from .errors import (
     ConnectionClosed,
     ConnectionRefused,
     PairingFailed,
+    PeerSilent,
     PeerTimeout,
     ProtocolError,
     SDGError,
 )
-from .grid import DANFOSS_SERVERS, Grid, generate_private_key, public_key
+from .grid import GRID_HOSTNAME, Grid, generate_private_key, public_key
 from .tunnel import Tunnel
 
 __all__ = [
-    "DANFOSS_SERVERS",
+    "GRID_HOSTNAME",
     "ConnectionClosed",
     "ConnectionRefused",
     "Grid",
     "PairingFailed",
+    "PeerSilent",
     "PeerTimeout",
     "ProtocolError",
     "SDGError",

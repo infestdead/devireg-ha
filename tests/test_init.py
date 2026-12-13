@@ -235,7 +235,7 @@ async def test_setup_creates_entities(hass: HomeAssistant, socket_enabled) -> No
         },
     )
     entry.add_to_hass(hass)
-    with patch("custom_components.devireg.sdg.grid.DANFOSS_SERVERS", servers):
+    with patch("custom_components.devireg.sdg.grid.resolve_servers", return_value=servers):
         assert await hass.config_entries.async_setup(entry.entry_id)
         for _ in range(50):
             await hass.async_block_till_done()

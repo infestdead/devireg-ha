@@ -240,6 +240,28 @@ async def test_check_thermostats(socket_enabled) -> None:
         await grid.stop()
 
 
+async def test_pair_reports_a_silent_app(socket_enabled, monkeypatch, caplog) -> None:
+    """The app taking the request and never answering is app_refused, not cannot_connect."""
+    from custom_components.devireg.api import AppClosedConnection, pair
+
+    phone = FakePhone(silent=True)
+    grid = FakeGrid(phone)
+    servers = await grid.start()
+    _fake_pairing(monkeypatch, phone)
+    monkeypatch.setattr(grid_module, "CONFIG_TIMEOUT", 0.5)
+    try:
+        with pytest.raises(AppClosedConnection) as err:
+            await pair("123-456-789", "HA", servers)
+        assert "did not answer" in str(err.value)
+        assert len(phone.received) == 1
+        summary = [r.getMessage() for r in caplog.records if "Fetching the house failed" in r.getMessage()]
+        assert summary == [
+            "Fetching the house failed. Attempts: No answer from the app. Calls from the app: none"
+        ]
+    finally:
+        await grid.stop()
+
+
 async def test_pair_reports_app_closing_the_connection(socket_enabled, monkeypatch) -> None:
     """The app hanging up instead of sending the house is a clear pairing error."""
     import json
@@ -259,4 +281,62 @@ async def test_pair_reports_app_closing_the_connection(socket_enabled, monkeypat
         assert request["phoneName"] == "HA"
         assert request["chunkedMessage"] is True
     finally:
+        await grid.stop()
+
+
+def _addrinfo(*ips):
+    import socket
+
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in ips]
+
+
+async def test_resolve_servers(monkeypatch) -> None:
+    """Grid servers come from DNS, deduplicated, on port 443."""
+    loop = asyncio.get_running_loop()
+
+    async def lookup(host, port, **kwargs):
+        assert host == grid_module.GRID_HOSTNAME
+        return _addrinfo("192.0.2.1", "192.0.2.2", "192.0.2.1")
+
+    monkeypatch.setattr(loop, "getaddrinfo", lookup)
+    assert await grid_module.resolve_servers() == [("192.0.2.1", 443), ("192.0.2.2", 443)]
+
+
+@pytest.mark.parametrize("answer", [OSError("no such host"), []])
+async def test_resolve_servers_fails_clearly(monkeypatch, answer) -> None:
+    """No DNS answer is a clear error, which pairing reports as cannot_connect."""
+    from custom_components.devireg.api import CannotConnect, pair
+    from custom_components.devireg.sdg import SDGError
+
+    loop = asyncio.get_running_loop()
+
+    async def lookup(host, port, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(loop, "getaddrinfo", lookup)
+    with pytest.raises(SDGError, match="Could not look up the Danfoss grid servers"):
+        await grid_module.resolve_servers()
+    with pytest.raises(CannotConnect, match="Could not look up"):
+        await pair("123-456-789", "HA")
+
+
+async def test_grid_skips_a_dead_server(socket_enabled, monkeypatch) -> None:
+    """A server that doesn't answer is skipped and the next one is used."""
+    thermostat = FakeThermostat(b"")
+    grid = FakeGrid(thermostat)
+    servers = await grid.start()
+    # Accepts TCP but never answers the handshake
+    dead = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    dead_server = ("127.0.0.1", dead.sockets[0].getsockname()[1])
+    monkeypatch.setattr(grid_module, "SERVER_TIMEOUT", 0.3)
+    monkeypatch.setattr(grid_module.random, "shuffle", lambda items: None)
+    client = Grid(generate_private_key(), [dead_server, *servers])
+    try:
+        await client.connect()
+        assert client.connected
+    finally:
+        await client.close()
+        dead.close()
         await grid.stop()

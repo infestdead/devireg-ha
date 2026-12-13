@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import random
+import socket
 import time
 from typing import Any
 
@@ -16,17 +17,25 @@ from nacl.bindings import crypto_scalarmult, crypto_scalarmult_base
 
 from . import proto
 from .crypto import xsalsa20_xor
-from .errors import ConnectionClosed, ConnectionRefused, PairingFailed, ProtocolError, SDGError
+from .errors import (
+    ConnectionClosed,
+    ConnectionRefused,
+    PairingFailed,
+    PeerSilent,
+    ProtocolError,
+    SDGError,
+)
 from .tunnel import DEFAULT_TIMEOUT, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, Tunnel
 
 _LOGGER = logging.getLogger(__name__)
 
-DANFOSS_SERVERS: list[tuple[str, int]] = [
-    ("77.66.11.90", 443),
-    ("77.66.11.92", 443),
-    ("5.179.92.180", 443),
-    ("5.179.92.182", 443),
-]
+# The grid servers are looked up by name at every connection, so new or
+# moved servers are picked up without a release.
+GRID_HOSTNAME = "mdg-danfoss.hosted.trifork.com"
+GRID_PORT = 443
+DNS_TIMEOUT = 5
+# How long one grid server gets to accept us before we try the next
+SERVER_TIMEOUT = 5
 
 MSG_PROTOCOL_VERSION = 1
 MSG_PING = 4
@@ -52,6 +61,26 @@ PROTOCOL_CONFIGURATION = "dominion-configuration-1.0"
 # Waits between attempts to fetch the house from the phone. Right after
 # pairing the relay or the app often turns the first call down.
 CONFIG_RETRY_DELAYS = (1, 2, 3, 4)
+# How long to wait in total for the house after pairing
+CONFIG_TIMEOUT = 60
+
+
+async def resolve_servers() -> list[tuple[str, int]]:
+    """Look up the grid servers (IPv4) without blocking the event loop."""
+    try:
+        infos = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(
+                GRID_HOSTNAME, GRID_PORT, family=socket.AF_INET, type=socket.SOCK_STREAM
+            ),
+            DNS_TIMEOUT,
+        )
+    except (OSError, TimeoutError) as err:
+        raise SDGError(f"Could not look up the Danfoss grid servers ({GRID_HOSTNAME}): {err}") from err
+    servers = list(dict.fromkeys((info[4][0], GRID_PORT) for info in infos))
+    if not servers:
+        raise SDGError(f"Could not look up the Danfoss grid servers ({GRID_HOSTNAME}): no addresses")
+    _LOGGER.debug("%s has %d grid servers", GRID_HOSTNAME, len(servers))
+    return servers
 
 
 def generate_private_key() -> bytes:
@@ -96,7 +125,8 @@ class Grid:
     ) -> None:
         self._sk = private_key
         self._pk = public_key(private_key)
-        self._servers = servers or DANFOSS_SERVERS
+        # None: look the servers up by DNS at each connection
+        self._servers = servers
         self._on_disconnect = on_disconnect
         self._tunnel: Tunnel | None = None
         self._tasks: list[asyncio.Task] = []
@@ -110,6 +140,7 @@ class Grid:
         self.incoming_calls: list[tuple[str, str]] = []
         # Why each attempt of the last fetch_house_config failed
         self.config_errors: list[str] = []
+        self._config_request_sent = False
 
     @property
     def peer_id(self) -> bytes:
@@ -121,14 +152,15 @@ class Grid:
 
     async def connect(self, timeout: float = DEFAULT_TIMEOUT) -> None:
         """Connect to one of the grid servers, trying them in random order."""
-        servers = list(self._servers)
+        servers = list(self._servers) if self._servers else await resolve_servers()
         random.shuffle(servers)
         last_error: Exception | None = None
         for host, port in servers:
             try:
                 self._tunnel = await Tunnel.open(
-                    host, port, self._pk, self._sk, grid=True, timeout=timeout
+                    host, port, self._pk, self._sk, grid=True, timeout=min(timeout, SERVER_TIMEOUT)
                 )
+                _LOGGER.debug("Connected to grid server %s:%s", host, port)
                 break
             except (OSError, TimeoutError, SDGError) as err:
                 _LOGGER.debug("Grid server %s:%s failed: %s", host, port, err)
@@ -280,6 +312,7 @@ class Grid:
             [(2, proto.LENGTH, peer_id.hex()), (3, proto.LENGTH, protocol)],
             timeout,
         )
+        _LOGGER.debug("Relay for %s is %s:%s", protocol, host, port)
         tunnel = await Tunnel.open(
             host, port, self._pk, self._sk, grid=False, tunnel_id=tunnel_id, timeout=timeout
         )
@@ -306,6 +339,7 @@ class Grid:
         host, port, tunnel_id = await self._request(
             MSG_PAIR_REMOTE, [(2, proto.LENGTH, digits[:-3])], DEFAULT_TIMEOUT
         )
+        _LOGGER.debug("Relay for pairing is %s:%s", host, port)
         tunnel = await Tunnel.open(
             host, port, self._pk, self._sk, grid=False, tunnel_id=tunnel_id
         )
@@ -329,7 +363,7 @@ class Grid:
             tunnel.close()
 
     async def fetch_house_config(
-        self, phone_id: bytes, user_name: str, timeout: float = 60
+        self, phone_id: bytes, user_name: str, timeout: float | None = None
     ) -> dict[str, Any]:
         """Ask the paired phone to share its house configuration.
 
@@ -338,6 +372,8 @@ class Grid:
         attempt fails.
         """
         attempts = len(CONFIG_RETRY_DELAYS) + 1
+        if timeout is None:
+            timeout = CONFIG_TIMEOUT
         deadline = asyncio.get_running_loop().time() + timeout
         last_err: SDGError | None = None
         self.config_errors = []
@@ -346,6 +382,7 @@ class Grid:
             if remaining <= 0:
                 break
             _LOGGER.debug("Fetching house configuration, attempt %d of %d", attempt, attempts)
+            self._config_request_sent = False
             try:
                 async with asyncio.timeout(remaining):
                     return await self._fetch_house_config_once(phone_id, user_name)
@@ -354,6 +391,11 @@ class Grid:
                 self.config_errors.append(str(err))
                 _LOGGER.debug("Attempt %d failed: %s", attempt, err)
             except TimeoutError:
+                if self._config_request_sent:
+                    # The app got the request and stayed silent (issue #2)
+                    self.config_errors.append("No answer from the app")
+                    _LOGGER.debug("Attempt %d failed: no answer from the app", attempt)
+                    raise PeerSilent("The app did not answer the request") from None
                 if last_err is not None:
                     raise last_err from None
                 raise
@@ -390,6 +432,7 @@ class Grid:
                 sorted(request),
             )
             await tunnel.send(payload)
+            self._config_request_sent = True
 
             data = b""
             try:
