@@ -288,3 +288,133 @@ async def test_setup_creates_entities(hass: HomeAssistant, socket_enabled) -> No
     from custom_components.devireg import dominion
 
     assert thermostat.received[0] == dominion.write_decimal(Code.SCHEDULER_SETPOINT_MANUAL, 23)
+
+
+async def _start_thermostat(hass: HomeAssistant, state: ControlState, options: dict):
+    """Set up one fake thermostat in the given state; returns (entry, thermostat, grid)."""
+    initial = (
+        _packet(Code.HEATING_TEMPERATURE_ROOM, (2150).to_bytes(2, "little"))
+        + _packet(Code.SCHEDULER_CONTROL_INFO, bytes([state]))
+        + _packet(Code.SCHEDULER_SETPOINT_COMFORT, (2200).to_bytes(2, "little"))
+        + _packet(Code.SCHEDULER_SETPOINT_ECONOMY, (1800).to_bytes(2, "little"))
+        + _packet(Code.SCHEDULER_SETPOINT_MANUAL, (2250).to_bytes(2, "little"))
+        + _packet(Code.SYSTEM_ROOM_NAME, bytes([8]) + b"Bathroom")
+    )
+    thermostat = FakeThermostat(initial)
+    grid = FakeGrid(thermostat)
+    servers = await grid.start()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="My Flat",
+        data={
+            "private_key": generate_private_key().hex(),
+            "house_name": "My Flat",
+            "rooms": [{"peer_id": thermostat.peer_id, "name": "Bathroom"}],
+        },
+        options=options,
+    )
+    entry.add_to_hass(hass)
+    patcher = patch("custom_components.devireg.sdg.grid.resolve_servers", return_value=servers)
+    patcher.start()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    for _ in range(50):
+        await hass.async_block_till_done()
+        state_obj = hass.states.get("climate.bathroom")
+        if state_obj and state_obj.state != "unavailable" and state_obj.attributes.get("preset_mode"):
+            break
+        await asyncio.sleep(0.1)
+
+    async def stop() -> None:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        patcher.stop()
+        await grid.stop()
+
+    return entry, thermostat, stop
+
+
+async def test_schedule_range_off_keeps_one_temperature(hass: HomeAssistant, socket_enabled) -> None:
+    from homeassistant.components.climate import ClimateEntityFeature
+
+    _, _, stop = await _start_thermostat(hass, ControlState.AT_HOME, {})
+    try:
+        state = hass.states.get("climate.bathroom")
+        assert state.state == "auto"
+        assert state.attributes["temperature"] == 22.0  # comfort, the active setpoint
+        assert "target_temp_high" not in state.attributes or state.attributes["target_temp_high"] is None
+        features = state.attributes["supported_features"]
+        assert features & ClimateEntityFeature.TARGET_TEMPERATURE
+        assert not features & ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+    finally:
+        await stop()
+
+
+async def test_schedule_range_on_in_schedule_mode(hass: HomeAssistant, socket_enabled) -> None:
+    import pytest
+    from homeassistant.components.climate import ClimateEntityFeature
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.devireg import dominion
+
+    _, thermostat, stop = await _start_thermostat(hass, ControlState.AT_HOME, {"schedule_range": True})
+    try:
+        state = hass.states.get("climate.bathroom")
+        assert state.attributes["target_temp_high"] == 22.0
+        assert state.attributes["target_temp_low"] == 18.0
+        assert state.attributes.get("temperature") is None
+        features = state.attributes["supported_features"]
+        assert features & ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+        assert not features & ClimateEntityFeature.TARGET_TEMPERATURE
+
+        await hass.services.async_call(
+            "climate", "set_temperature",
+            {"entity_id": "climate.bathroom", "target_temp_high": 23, "target_temp_low": 17.5},
+            blocking=True,
+        )
+        for _ in range(50):
+            if len(thermostat.received) >= 2:
+                break
+            await asyncio.sleep(0.05)
+        assert thermostat.received[:2] == [
+            dominion.write_decimal(Code.SCHEDULER_SETPOINT_COMFORT, 23),
+            dominion.write_decimal(Code.SCHEDULER_SETPOINT_ECONOMY, 17.5),
+        ]
+
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                "climate", "set_temperature",
+                {"entity_id": "climate.bathroom", "target_temp_high": 18, "target_temp_low": 21},
+                blocking=True,
+            )
+        assert len(thermostat.received) == 2
+    finally:
+        await stop()
+
+
+async def test_schedule_range_on_in_manual_mode(hass: HomeAssistant, socket_enabled) -> None:
+    from homeassistant.components.climate import ClimateEntityFeature
+
+    _, _, stop = await _start_thermostat(hass, ControlState.MANUAL, {"schedule_range": True})
+    try:
+        state = hass.states.get("climate.bathroom")
+        assert state.state == "heat"
+        assert state.attributes["temperature"] == 22.5
+        assert state.attributes.get("target_temp_high") is None
+        features = state.attributes["supported_features"]
+        assert features & ClimateEntityFeature.TARGET_TEMPERATURE
+        assert not features & ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+    finally:
+        await stop()
+
+
+async def test_options_flow_sets_schedule_range(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={"private_key": "00" * 32, "house_name": "x", "rooms": []})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    with patch("custom_components.devireg.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"schedule_range": True}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {"schedule_range": True}

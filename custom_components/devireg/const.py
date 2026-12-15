@@ -15,3 +15,6 @@ CONF_USER_NAME: Final = "user_name"
 MIN_TEMP: Final = 5.0
 MAX_TEMP: Final = 35.0
 TEMP_STEP: Final = 0.5
+
+# Option: show comfort and economy as a range on the climate card in schedule mode
+CONF_SCHEDULE_RANGE: Final = "schedule_range"

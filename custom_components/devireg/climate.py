@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_TARGET_TEMP_HIGH,
+    ATTR_TARGET_TEMP_LOW,
     PRESET_AWAY,
     PRESET_HOME,
     PRESET_NONE,
@@ -15,7 +17,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import DeviRegConfigEntry
@@ -28,7 +30,7 @@ from .api import (
     MODE_VACATION,
     DeviRegError,
 )
-from .const import MAX_TEMP, MIN_TEMP, TEMP_STEP
+from .const import CONF_SCHEDULE_RANGE, DOMAIN, MAX_TEMP, MIN_TEMP, TEMP_STEP
 from .coordinator import DeviRegCoordinator
 from .dominion import Code
 from .entity import DeviRegEntity, all_thermostats
@@ -57,7 +59,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up one climate entity per thermostat."""
     coordinator = entry.runtime_data
-    async_add_entities(DeviRegClimate(coordinator, peer_id) for peer_id in all_thermostats(coordinator))
+    schedule_range = entry.options.get(CONF_SCHEDULE_RANGE, False)
+    async_add_entities(
+        DeviRegClimate(coordinator, peer_id, schedule_range)
+        for peer_id in all_thermostats(coordinator)
+    )
 
 
 class DeviRegClimate(DeviRegEntity, ClimateEntity):
@@ -71,15 +77,28 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
     _attr_target_temperature_step = TEMP_STEP
-    _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE
-        | ClimateEntityFeature.PRESET_MODE
-        | ClimateEntityFeature.TURN_ON
-        | ClimateEntityFeature.TURN_OFF
-    )
 
-    def __init__(self, coordinator: DeviRegCoordinator, peer_id: str) -> None:
+    def __init__(
+        self, coordinator: DeviRegCoordinator, peer_id: str, schedule_range: bool = False
+    ) -> None:
         super().__init__(coordinator, peer_id, "climate")
+        self._schedule_range = schedule_range
+
+    @property
+    def _showing_range(self) -> bool:
+        """With the option on, schedule mode shows comfort and economy as a range."""
+        return self._schedule_range and self.thermostat.mode == MODE_SCHEDULE
+
+    @property
+    def supported_features(self) -> ClimateEntityFeature:
+        features = (
+            ClimateEntityFeature.PRESET_MODE
+            | ClimateEntityFeature.TURN_ON
+            | ClimateEntityFeature.TURN_OFF
+        )
+        if self._showing_range:
+            return features | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+        return features | ClimateEntityFeature.TARGET_TEMPERATURE
 
     @property
     def current_temperature(self) -> float | None:
@@ -94,7 +113,21 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
 
     @property
     def target_temperature(self) -> float | None:
+        if self._showing_range:
+            return None
         return self.thermostat.target_temperature
+
+    @property
+    def target_temperature_high(self) -> float | None:
+        if not self._showing_range:
+            return None
+        return self.thermostat.get(Code.SCHEDULER_SETPOINT_COMFORT)
+
+    @property
+    def target_temperature_low(self) -> float | None:
+        if not self._showing_range:
+            return None
+        return self.thermostat.get(Code.SCHEDULER_SETPOINT_ECONOMY)
 
     @property
     def hvac_mode(self) -> HVACMode | None:
@@ -128,8 +161,36 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
             raise HomeAssistantError(str(err)) from err
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        high = kwargs.get(ATTR_TARGET_TEMP_HIGH)
+        low = kwargs.get(ATTR_TARGET_TEMP_LOW)
+        if high is not None or low is not None:
+            await self._set_schedule_setpoints(high, low)
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
             await self._call(self.thermostat.set_target_temperature(temperature))
+
+    async def _set_schedule_setpoints(self, high: float | None, low: float | None) -> None:
+        """Change the schedule's comfort (high) and economy (low) setpoints."""
+        if not self._showing_range:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="range_not_available"
+            )
+        comfort = high if high is not None else self.target_temperature_high
+        economy = low if low is not None else self.target_temperature_low
+        for value in (comfort, economy):
+            if value is not None and not MIN_TEMP <= value <= MAX_TEMP:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="range_out_of_bounds",
+                    translation_placeholders={"min": str(MIN_TEMP), "max": str(MAX_TEMP)},
+                )
+        if comfort is not None and economy is not None and economy > comfort:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="range_inverted"
+            )
+        if high is not None:
+            await self._call(self.thermostat.set_value(Code.SCHEDULER_SETPOINT_COMFORT, high))
+        if low is not None:
+            await self._call(self.thermostat.set_value(Code.SCHEDULER_SETPOINT_ECONOMY, low))
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         await self._call(self.thermostat.set_mode(HVAC_TO_MODE[hvac_mode]))

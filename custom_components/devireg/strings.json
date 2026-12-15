@@ -38,6 +38,19 @@
       "already_configured": "This house is already configured."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "DEVIreg Smart options",
+        "data": {
+          "schedule_range": "Show comfort and economy temperatures on the climate card in schedule mode"
+        },
+        "data_description": {
+          "schedule_range": "In schedule mode the card shows two temperatures, comfort (at home) and economy (away), and changing them changes the schedule's setpoints. Manual mode and the special modes keep a single temperature."
+        }
+      }
+    }
+  },
   "entity": {
     "climate": {
       "thermostat": {
@@ -150,6 +163,17 @@
       "display_brightness": {
         "name": "Display brightness"
       }
+    }
+  },
+  "exceptions": {
+    "range_not_available": {
+      "message": "Comfort and economy can only be set in schedule mode with the range option turned on."
+    },
+    "range_out_of_bounds": {
+      "message": "Temperatures must be between {min} and {max} °C."
+    },
+    "range_inverted": {
+      "message": "The economy temperature can't be higher than the comfort temperature."
     }
   }
 }
