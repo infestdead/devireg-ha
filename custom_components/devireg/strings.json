@@ -204,7 +204,7 @@
       "fields": {
         "schedule": {
           "name": "Schedule",
-          "description": "Days (mon to sun) with up to 5 periods each, as [start, end] in 15-minute steps, e.g. {\"mon\": [[\"06:00\", \"08:30\"], [\"17:00\", \"22:00\"]]}. An empty list means economy all day."
+          "description": "Days (mon to sun) with up to 5 comfort periods each, as [start, end] pairs in 15-minute steps. An empty list means economy all day."
         }
       }
     }
