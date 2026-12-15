@@ -99,6 +99,21 @@
       },
       "heater_power": {
         "name": "Heater power"
+      },
+      "schedule": {
+        "name": "Schedule",
+        "state": {
+          "comfort": "Comfort",
+          "economy": "Economy"
+        },
+        "state_attributes": {
+          "next_change": {
+            "name": "Next change"
+          },
+          "schedule": {
+            "name": "Weekly schedule"
+          }
+        }
       }
     },
     "binary_sensor": {
@@ -174,6 +189,24 @@
     },
     "range_inverted": {
       "message": "The economy temperature can't be higher than the comfort temperature."
+    },
+    "invalid_schedule": {
+      "message": "Invalid schedule: {error}"
+    },
+    "not_a_thermostat": {
+      "message": "{entity_id} is not a DEVIreg Smart entity."
+    }
+  },
+  "services": {
+    "set_schedule": {
+      "name": "Set schedule",
+      "description": "Change the comfort periods of the weekly schedule. Days you leave out keep their current periods. Outside the periods the thermostat runs at the economy temperature.",
+      "fields": {
+        "schedule": {
+          "name": "Schedule",
+          "description": "Days (mon to sun) with up to 5 periods each, as [start, end] in 15-minute steps, e.g. {\"mon\": [[\"06:00\", \"08:30\"], [\"17:00\", \"22:00\"]]}. An empty list means economy all day."
+        }
+      }
     }
   }
 }

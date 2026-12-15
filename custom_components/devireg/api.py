@@ -13,7 +13,7 @@ import logging
 import time
 from typing import Any
 
-from . import dominion
+from . import dominion, schedule
 from .dominion import Code, ControlMode, ControlState
 from .sdg import (
     ConnectionClosed,
@@ -393,6 +393,23 @@ class Thermostat:
             return
         code = STATE_SETPOINT.get(state, Code.SCHEDULER_SETPOINT_MANUAL)
         await self._send(dominion.write_decimal(code, temperature))
+
+    @property
+    def schedule(self) -> schedule.Week | None:
+        """The weekly comfort periods, once both halves have been received."""
+        week_1 = self.values.get(Code.SCHEDULER_WEEK)
+        week_2 = self.values.get(Code.SCHEDULER_WEEK_2)
+        if week_1 is None or week_2 is None:
+            return None
+        return schedule.decode_week(week_1, week_2)
+
+    async def set_schedule(self, week: schedule.Week) -> None:
+        """Replace the weekly schedule. The week must already be validated."""
+        week_1, week_2 = schedule.encode_week(week)
+        await self._send(
+            dominion.write_array(Code.SCHEDULER_WEEK, week_1)
+            + dominion.write_array(Code.SCHEDULER_WEEK_2, week_2)
+        )
 
     async def set_mode(self, mode: str) -> None:
         """Switch control mode, cancelling 'special' modes first like the app does."""

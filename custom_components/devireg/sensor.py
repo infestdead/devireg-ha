@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -19,14 +21,17 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_time
+from homeassistant.util import dt as dt_util
 
 from . import DeviRegConfigEntry
 from .api import Thermostat
 from .coordinator import DeviRegCoordinator
 from .dominion import Code
 from .entity import DeviRegEntity, all_thermostats
+from . import schedule
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -124,6 +129,9 @@ async def async_setup_entry(
         for peer_id in all_thermostats(coordinator)
         for description in SENSORS
     )
+    async_add_entities(
+        DeviRegScheduleSensor(coordinator, peer_id) for peer_id in all_thermostats(coordinator)
+    )
 
 
 class DeviRegSensor(DeviRegEntity, SensorEntity):
@@ -143,3 +151,72 @@ class DeviRegSensor(DeviRegEntity, SensorEntity):
         if description.value_fn:
             return description.value_fn(self.thermostat)
         return self.thermostat.get(description.code)
+
+
+class DeviRegScheduleSensor(DeviRegEntity, SensorEntity):
+    """Whether the weekly schedule is in a comfort or an economy period now.
+
+    The whole week is in the "schedule" attribute, as the
+    devireg.set_schedule action and the schedule card use it.
+    """
+
+    _attr_translation_key = "schedule"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["comfort", "economy"]
+
+    def __init__(self, coordinator: DeviRegCoordinator, peer_id: str) -> None:
+        super().__init__(coordinator, peer_id, "schedule")
+        self._unsub_timer: CALLBACK_TYPE | None = None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.thermostat.schedule is not None
+
+    @property
+    def native_value(self) -> str | None:
+        week = self.thermostat.schedule
+        if week is None:
+            return None
+        return "comfort" if schedule.in_comfort(week, dt_util.now()) else "economy"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        week = self.thermostat.schedule
+        if week is None:
+            return None
+        change = schedule.next_change(week, dt_util.now())
+        return {
+            "schedule": schedule.week_to_attribute(week),
+            "next_change": change.isoformat() if change else None,
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._schedule_update()
+        self.async_on_remove(self._cancel_timer)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._schedule_update()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _cancel_timer(self) -> None:
+        if self._unsub_timer:
+            self._unsub_timer()
+            self._unsub_timer = None
+
+    @callback
+    def _schedule_update(self) -> None:
+        """Update the state again at the next comfort/economy change."""
+        self._cancel_timer()
+        week = self.thermostat.schedule
+        change = schedule.next_change(week, dt_util.now()) if week else None
+        if change is not None:
+            self._unsub_timer = async_track_point_in_time(self.hass, self._at_change, change)
+
+    @callback
+    def _at_change(self, _now: datetime) -> None:
+        self._unsub_timer = None
+        self._schedule_update()
+        self.async_write_ha_state()

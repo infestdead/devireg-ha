@@ -60,6 +60,9 @@ class Code(IntEnum):
     SCHEDULER_SETPOINT_TEMPORARY = 29338
     SCHEDULER_AWAY_ISPLANNED = 29339
     SCHEDULER_AWAY = 29340
+    # Weekly schedule: comfort periods 1-2 and 3-5 of each day, Monday first
+    SCHEDULER_WEEK = 29341
+    SCHEDULER_WEEK_2 = 29342
     LOG_ENERGY_CONSUMPTION_TOTAL = 29377
     LOG_ENERGY_CONSUMPTION_30DAYS = 29378
     LOG_ENERGY_CONSUMPTION_7DAYS = 29379
@@ -110,6 +113,7 @@ UINT = "uint"
 VERSION = "version"
 STRING = "string"
 WIZARD = "wizard"
+ARRAY = "array"
 
 # regulationType values
 REGULATION_ROOM = 0
@@ -157,6 +161,8 @@ CODE_INFO: dict[Code, tuple[MsgClass, str]] = {
     Code.SCHEDULER_SETPOINT_MAX_FLOOR: (MsgClass.DOMINION_SCHEDULER, DECIMAL),
     Code.SCHEDULER_SETPOINT_TEMPORARY: (MsgClass.DOMINION_SCHEDULER, DECIMAL),
     Code.SCHEDULER_AWAY_ISPLANNED: (MsgClass.DOMINION_SCHEDULER, BOOL),
+    Code.SCHEDULER_WEEK: (MsgClass.DOMINION_SCHEDULER, ARRAY),
+    Code.SCHEDULER_WEEK_2: (MsgClass.DOMINION_SCHEDULER, ARRAY),
     Code.LOG_ENERGY_CONSUMPTION_TOTAL: (MsgClass.DOMINION_LOGS, UINT),
     Code.LOG_ENERGY_CONSUMPTION_30DAYS: (MsgClass.DOMINION_LOGS, UINT),
     Code.LOG_ENERGY_CONSUMPTION_7DAYS: (MsgClass.DOMINION_LOGS, UINT),
@@ -199,6 +205,9 @@ def decode_value(kind: str, payload: bytes) -> Any:
         length = payload[0]
         text = payload[1 : 1 + length].split(b"\x00", 1)[0]
         return text.decode(errors="replace")
+    if kind == ARRAY:
+        # Length byte, then the raw bytes
+        return bytes(payload[1 : 1 + payload[0]])
     if kind == WIZARD:
         # Installer setup, sent as an array: length byte, then sensor type,
         # regulation type, flooring type, room type, output power.
@@ -243,3 +252,8 @@ def write_byte(code: Code, value: int) -> bytes:
 def write_away_cleared() -> bytes:
     """Clear the vacation period (two 'invalid date' entries)."""
     return write(Code.SCHEDULER_AWAY, bytes(14))
+
+
+def write_array(code: Code, data: bytes) -> bytes:
+    """Set an array value: a length byte, then the bytes."""
+    return write(code, bytes([len(data)]) + data)

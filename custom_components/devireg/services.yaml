@@ -1,0 +1,10 @@
+set_schedule:
+  target:
+    entity:
+      integration: devireg
+  fields:
+    schedule:
+      required: true
+      example: '{"mon": [["06:00", "08:30"], ["17:00", "22:00"]], "sat": [], "sun": [["08:00", "23:00"]]}'
+      selector:
+        object:

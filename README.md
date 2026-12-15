@@ -65,6 +65,36 @@ In Auto mode, changing the target temperature holds it until the next
 schedule period (the app's "at home" override), rather than editing the
 weekly comfort/economy setpoints. Those are available as number entities.
 
+## Weekly schedule
+
+Each thermostat has a *Schedule* sensor. Its state is `comfort` or `economy`
+right now, `next_change` says when that switches, and the `schedule`
+attribute holds the whole week: up to five comfort periods a day, economy the
+rest of the time.
+
+Change it with the `devireg.set_schedule` action. Days you leave out stay as
+they are; an empty list means economy all day. Times go in 15-minute steps.
+
+```yaml
+action: devireg.set_schedule
+target:
+  entity_id: sensor.bathroom_schedule
+data:
+  schedule:
+    mon: [["06:00", "08:30"], ["17:00", "22:00"]]
+    sat: []
+```
+
+Or use the schedule card that comes with the integration (no extra install):
+
+```yaml
+type: custom:devireg-schedule-card
+entity: sensor.bathroom_schedule
+```
+
+Tap a day to change its periods with the −/+ buttons, and copy them to other
+days with "Also apply to".
+
 ## Development
 
 ```bash

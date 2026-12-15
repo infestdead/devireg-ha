@@ -32,7 +32,10 @@ async def async_get_config_entry_diagnostics(
                 "connected": t.connected,
                 "last_error": t.last_error,
                 "messages_received": t.messages_received,
-                "values": {code.name: value for code, value in t.values.items()},
+                "values": {
+                    code.name: value.hex() if isinstance(value, bytes) else value
+                    for code, value in t.values.items()
+                },
             }
             for t in house.thermostats.values()
         ],
