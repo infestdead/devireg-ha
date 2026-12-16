@@ -101,10 +101,13 @@ writes to every one:
 
 ```yaml
 type: custom:devireg-schedule-card
+title: Shared schedule
 entities:
   - sensor.living_room_schedule
   - sensor.kitchen_schedule
 ```
+
+`title:` is optional. Without it the card uses the first thermostat's name.
 
 ## Development
 
