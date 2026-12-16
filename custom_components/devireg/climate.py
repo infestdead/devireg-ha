@@ -71,7 +71,7 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
 
     _attr_name = None
     _attr_translation_key = "thermostat"
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = list(HVAC_TO_MODE)
     _attr_preset_modes = [PRESET_NONE, *PRESET_TO_MODE]
     _attr_min_temp = MIN_TEMP
@@ -101,7 +101,7 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
         return features | ClimateEntityFeature.TARGET_TEMPERATURE
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return self.thermostat.regulated_temperature
 
     @property
@@ -112,19 +112,19 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
         }
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         if self._showing_range:
             return None
         return self.thermostat.target_temperature
 
     @property
-    def target_temperature_high(self) -> float | None:
+    def native_target_temperature_high(self) -> float | None:
         if not self._showing_range:
             return None
         return self.thermostat.get(Code.SCHEDULER_SETPOINT_COMFORT)
 
     @property
-    def target_temperature_low(self) -> float | None:
+    def native_target_temperature_low(self) -> float | None:
         if not self._showing_range:
             return None
         return self.thermostat.get(Code.SCHEDULER_SETPOINT_ECONOMY)
@@ -174,8 +174,8 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="range_not_available"
             )
-        comfort = high if high is not None else self.target_temperature_high
-        economy = low if low is not None else self.target_temperature_low
+        comfort = high if high is not None else self.native_target_temperature_high
+        economy = low if low is not None else self.native_target_temperature_low
         for value in (comfort, economy):
             if value is not None and not MIN_TEMP <= value <= MAX_TEMP:
                 raise ServiceValidationError(
@@ -198,4 +198,22 @@ class DeviRegClimate(DeviRegEntity, ClimateEntity):
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         await self._call(
             self.thermostat.set_mode(PRESET_TO_MODE.get(preset_mode, MODE_SCHEDULE))
+        )
+
+
+# Home Assistant 2026.12 renamed the temperature properties to native_*, and
+# warns about the old names. Older versions only read the old names, so
+# provide them there as aliases.
+if not hasattr(ClimateEntity, "native_current_temperature"):
+    DeviRegClimate._attr_temperature_unit = UnitOfTemperature.CELSIUS
+    for _name in (
+        "current_temperature",
+        "target_temperature",
+        "target_temperature_high",
+        "target_temperature_low",
+    ):
+        setattr(
+            DeviRegClimate,
+            _name,
+            property(lambda self, _native=f"native_{_name}": getattr(self, _native)),
         )

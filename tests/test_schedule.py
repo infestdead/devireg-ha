@@ -181,3 +181,56 @@ async def test_set_schedule_writes_both_arrays(hass: HomeAssistant, socket_enabl
         assert len(thermostat.received) == 1
     finally:
         await stop()
+
+
+async def test_set_schedule_writes_every_target_and_names_failures(hass: HomeAssistant) -> None:
+    """Several targets: each keeps its own other days, and a failure names the thermostat."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.devireg.api import DeviRegError
+    from custom_components.devireg.services import async_setup_services
+
+    def thermostat(name: str, week) -> MagicMock:
+        t = MagicMock()
+        t.name = name
+        t.schedule = week
+        t.set_schedule = AsyncMock()
+        return t
+
+    banya = schedule.decode_week(BANYA_WEEK_1, BANYA_WEEK_2)
+    other = {day: [(420, 480)] for day in schedule.DAYS}
+    first, second = thermostat("Living", banya), thermostat("Kitchen", other)
+    async_setup_services(hass)
+    with patch("custom_components.devireg.services._thermostats", return_value=[first, second]):
+        await hass.services.async_call(
+            DOMAIN, "set_schedule",
+            {"entity_id": ["sensor.a", "sensor.b"], "schedule": {"mon": [["06:00", "07:00"]]}},
+            blocking=True,
+        )
+        assert first.set_schedule.call_args.args[0]["mon"] == [(360, 420)]
+        assert first.set_schedule.call_args.args[0]["tue"] == banya["tue"]
+        assert second.set_schedule.call_args.args[0]["mon"] == [(360, 420)]
+        assert second.set_schedule.call_args.args[0]["tue"] == [(420, 480)]
+
+        first.set_schedule = AsyncMock(side_effect=DeviRegError("Living is not connected"))
+        second.set_schedule = AsyncMock()
+        with pytest.raises(HomeAssistantError, match="Living.*other thermostats were updated"):
+            await hass.services.async_call(
+                DOMAIN, "set_schedule",
+                {"entity_id": ["sensor.a", "sensor.b"], "schedule": {"sun": []}},
+                blocking=True,
+            )
+        second.set_schedule.assert_awaited_once()
+
+        # A target without a schedule yet stops everything before any write
+        second.schedule = None
+        first.set_schedule = AsyncMock()
+        with pytest.raises(HomeAssistantError, match="hasn't been received"):
+            await hass.services.async_call(
+                DOMAIN, "set_schedule",
+                {"entity_id": ["sensor.a", "sensor.b"], "schedule": {"sun": []}},
+                blocking=True,
+            )
+        first.set_schedule.assert_not_awaited()

@@ -13,6 +13,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from . import schedule
 from .api import DeviRegError, Thermostat
+from .sdg import SDGError
 from .const import DOMAIN
 
 SERVICE_SET_SCHEDULE = "set_schedule"
@@ -96,18 +97,28 @@ async def _async_set_schedule(call: ServiceCall) -> None:
             translation_key="invalid_schedule",
             translation_placeholders={"error": str(err)},
         ) from err
-    for thermostat in _thermostats(call.hass, call.data["entity_id"]):
-        current = thermostat.schedule
-        if current is None:
+    thermostats = _thermostats(call.hass, call.data["entity_id"])
+    # Check every target first, so a missing schedule writes nothing
+    for thermostat in thermostats:
+        if thermostat.schedule is None:
             raise HomeAssistantError(
                 f"The schedule of {thermostat.name} hasn't been received yet"
             )
-        # Days left out keep their current periods
+    failed: list[str] = []
+    for thermostat in thermostats:
+        current = thermostat.schedule or {}
+        # Days left out keep each thermostat's own current periods
         week = {day: days.get(day, current.get(day, [])) for day in schedule.DAYS}
         try:
             await thermostat.set_schedule(week)
-        except DeviRegError as err:
-            raise HomeAssistantError(str(err)) from err
+        except (DeviRegError, SDGError, OSError) as err:
+            failed.append(f"{thermostat.name} ({err})")
+    if failed:
+        raise HomeAssistantError(
+            f"Could not save the schedule to {', '.join(failed)}. The other thermostats were updated."
+            if len(failed) < len(thermostats)
+            else f"Could not save the schedule to {', '.join(failed)}."
+        )
 
 
 def async_setup_services(hass: HomeAssistant) -> None:

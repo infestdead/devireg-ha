@@ -95,6 +95,17 @@ entity: sensor.bathroom_schedule
 Tap a day to change its periods with the −/+ buttons, and copy them to other
 days with "Also apply to".
 
+For thermostats that share a schedule (a zone in the app), list them all.
+The card shows the first one's week, says if the others differ, and Save
+writes to every one:
+
+```yaml
+type: custom:devireg-schedule-card
+entities:
+  - sensor.living_room_schedule
+  - sensor.kitchen_schedule
+```
+
 ## Development
 
 ```bash

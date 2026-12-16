@@ -8,6 +8,13 @@
  *   type: custom:devireg-schedule-card
  *   entity: sensor.bathroom_schedule
  *   title: Bathroom        # optional
+ *
+ * For thermostats that share a schedule (a zone in the app), list them all;
+ * the card shows the first one's week and Save writes to every one:
+ *
+ *   entities:
+ *     - sensor.living_room_schedule
+ *     - sensor.kitchen_schedule
  */
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -28,10 +35,12 @@ const escapeHtml = (text) =>
 
 class DeviRegScheduleCard extends HTMLElement {
   setConfig(config) {
-    if (!config || !config.entity) {
-      throw new Error("Set 'entity' to a DEVIreg Smart schedule sensor");
+    const entities = config && (config.entities || (config.entity ? [config.entity] : []));
+    if (!Array.isArray(entities) || !entities.length || entities.some((e) => typeof e !== "string")) {
+      throw new Error("Set 'entity' (or 'entities') to DEVIreg Smart schedule sensors");
     }
-    this._config = config;
+    this._config = { ...config, entity: entities[0] };
+    this._entities = entities;
     this._editing = null; // { day, periods: [[start, end]], copyTo: Set }
     this._error = "";
     this._saving = false;
@@ -40,8 +49,7 @@ class DeviRegScheduleCard extends HTMLElement {
   }
 
   set hass(hass) {
-    const state = hass.states[this._config.entity];
-    const changed = !this._hass || this._hass.states[this._config.entity] !== state;
+    const changed = !this._hass || this._entities.some((id) => this._hass.states[id] !== hass.states[id]);
     this._hass = hass;
     // Don't redraw under the user's fingers while editing
     if (changed && !this._editing) this._render();
@@ -105,10 +113,29 @@ class DeviRegScheduleCard extends HTMLElement {
     const status = state.state === "comfort" || state.state === "economy"
       ? `Now: <b>${state.state === "comfort" ? "Comfort" : "Economy"}</b>${next ? ` until ${pad(next.getHours())}:${pad(next.getMinutes())}` : ""}`
       : "";
-    return `<div class="status">${status}</div>
+    return `<div class="status">${status}</div>${this._differNote()}
       <div class="scale"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
       <div class="rows">${rows}</div>
       <div class="hint">Tap a day to change it. Shaded = comfort, the rest is economy.</div>`;
+  }
+
+  // With several thermostats, say when their schedules don't match
+  _differNote() {
+    if (this._entities.length < 2) return "";
+    const weeks = this._entities.map((id) => {
+      const state = this._hass.states[id];
+      return state && state.attributes.schedule ? JSON.stringify(state.attributes.schedule) : null;
+    });
+    const missing = this._entities.filter((_, i) => weeks[i] === null);
+    if (missing.length) {
+      return `<div class="note">No schedule yet from ${missing.map(escapeHtml).join(", ")}.</div>`;
+    }
+    if (weeks.every((w) => w === weeks[0])) {
+      return `<div class="note">Same schedule on all ${this._entities.length} thermostats.</div>`;
+    }
+    const first = this._hass.states[this._entities[0]];
+    const name = (first && first.attributes.friendly_name) || this._entities[0];
+    return `<div class="note warn">The thermostats' schedules differ. Showing ${escapeHtml(name)}. Saving a day writes it to all of them.</div>`;
   }
 
   _editorHtml() {
@@ -132,6 +159,7 @@ class DeviRegScheduleCard extends HTMLElement {
         <label class="copy"><input type="checkbox" data-copy="${d}" ${copyTo.has(d) ? "checked" : ""}>${DAY_LABELS[d]}</label>`).join("");
     return `<div class="editor">
         <div class="etitle">${DAY_LABELS[day]}: comfort periods</div>
+        ${this._entities.length > 1 ? `<div class="note">Save writes to all ${this._entities.length} thermostats.</div>` : ""}
         ${list || '<div class="msg">No comfort periods: economy all day.</div>'}
         <button class="link" data-add ${this._freeSlot() ? "" : "disabled"}>+ Add period</button>
         <div class="etitle small">Also apply to</div>
@@ -307,7 +335,7 @@ class DeviRegScheduleCard extends HTMLElement {
     this._error = "";
     this._render();
     try {
-      await this._hass.callService("devireg", "set_schedule", { schedule }, { entity_id: this._config.entity });
+      await this._hass.callService("devireg", "set_schedule", { schedule }, { entity_id: this._entities });
       this._editing = null;
     } catch (err) {
       this._error = (err && err.message) || String(err);
@@ -330,6 +358,8 @@ const STYLE = `
   .block { position: absolute; top: 0; bottom: 0; background: var(--state-climate-heat-color, var(--primary-color)); opacity: 0.85; }
   .now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--primary-text-color); }
   .row:focus-visible .bar { outline: 2px solid var(--primary-color); }
+  .note { font-size: 0.85em; color: var(--secondary-text-color); margin: -4px 0 8px; }
+  .note.warn { color: var(--warning-color, #ffa600); }
   .hint, .msg { font-size: 0.85em; color: var(--secondary-text-color); margin-top: 8px; }
   .editor { display: flex; flex-direction: column; gap: 8px; }
   .etitle { font-weight: 500; }
